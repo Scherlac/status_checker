@@ -12,22 +12,48 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Tuple, Dict
-from dataclasses import dataclass
+from typing import List, Optional
+from pydantic import BaseModel, Field, computed_field
 
 
-@dataclass
-class RepoStatus:
-    """Represents the status of a git repository."""
+class FileChanges(BaseModel):
+    """File change statistics."""
+    staged: int = 0
+    unstaged: int = 0
+    untracked_entries: int = 0
+    untracked_files: int = 0
+    
+    @computed_field
+    @property
+    def has_changes(self) -> bool:
+        """Check if there are any file changes."""
+        return self.staged > 0 or self.unstaged > 0 or self.untracked_entries > 0
+
+
+class BranchStatus(BaseModel):
+    """Branch tracking status."""
+    name: str
+    ahead: int = 0
+    behind: int = 0
+    
+    @computed_field
+    @property
+    def has_diverged(self) -> bool:
+        """Check if branch has diverged from remote."""
+        return self.ahead > 0 or self.behind > 0
+
+
+class RepoStatus(BaseModel):
+    """Git repository status."""
     path: str
-    has_changes: bool
-    staged_files: int
-    unstaged_files: int
-    untracked_files: int
-    untracked_actual_count: int  # Actual file count in untracked directories
-    branch: str
-    ahead: int
-    behind: int
+    branch: BranchStatus
+    changes: FileChanges
+    
+    @computed_field
+    @property
+    def has_changes(self) -> bool:
+        """Check if repository has any changes."""
+        return self.changes.has_changes or self.branch.has_diverged
 
 
 def is_git_repo(path: Path) -> bool:
@@ -70,13 +96,8 @@ def get_repo_status(repo_path: Path) -> RepoStatus:
         if status_result.returncode != 0:
             return RepoStatus(
                 path=str(repo_path),
-                has_changes=False,
-                staged_files=0,
-                unstaged_files=0,
-                untracked_files=0,
-                branch=branch,
-                ahead=0,
-                behind=0
+                branch=BranchStatus(name=branch),
+                changes=FileChanges()
             )
         
         # Parse status output
@@ -136,31 +157,22 @@ def get_repo_status(repo_path: Path) -> RepoStatus:
         except (subprocess.TimeoutExpired, ValueError):
             pass
         
-        has_changes = staged > 0 or unstaged > 0 or untracked > 0 or ahead > 0
-        
         return RepoStatus(
             path=str(repo_path),
-            has_changes=has_changes,
-            staged_files=staged,
-            unstaged_files=unstaged,
-            untracked_files=untracked,
-            untracked_actual_count=untracked_actual,
-            branch=branch,
-            ahead=ahead,
-            behind=behind
+            branch=BranchStatus(name=branch, ahead=ahead, behind=behind),
+            changes=FileChanges(
+                staged=staged,
+                unstaged=unstaged,
+                untracked_entries=untracked,
+                untracked_files=untracked_actual
+            )
         )
     
     except (subprocess.TimeoutExpired, Exception) as e:
         return RepoStatus(
             path=str(repo_path),
-            has_changes=False,
-            staged_files=0,
-            unstaged_files=0,
-            untracked_files=0,
-            untracked_actual_count=0,
-            branch='error',
-            ahead=0,
-            behind=0
+            branch=BranchStatus(name='error'),
+            changes=FileChanges()
         )
 
 
@@ -198,11 +210,11 @@ def print_summary(repos_with_changes: List[RepoStatus], total_repos: int):
     print(f"Clean repositories: {total_repos - len(repos_with_changes)}")
     
     if repos_with_changes:
-        total_staged = sum(r.staged_files for r in repos_with_changes)
-        total_unstaged = sum(r.unstaged_files for r in repos_with_changes)
-        total_untracked = sum(r.untracked_files for r in repos_with_changes)
-        total_untracked_actual = sum(r.untracked_actual_count for r in repos_with_changes)
-        total_ahead = sum(r.ahead for r in repos_with_changes)
+        total_staged = sum(r.changes.staged for r in repos_with_changes)
+        total_unstaged = sum(r.changes.unstaged for r in repos_with_changes)
+        total_untracked = sum(r.changes.untracked_entries for r in repos_with_changes)
+        total_untracked_actual = sum(r.changes.untracked_files for r in repos_with_changes)
+        total_ahead = sum(r.branch.ahead for r in repos_with_changes)
         
         print(f"\nTotal files:")
         print(f"  - Staged: {total_staged}")
@@ -217,22 +229,22 @@ def print_repo_details(status: RepoStatus):
     repo_name = Path(status.path).name
     print(f"\n📁 {repo_name}")
     print(f"   Path: {status.path}")
-    print(f"   Branch: {status.branch}")
+    print(f"   Branch: {status.branch.name}")
     
     changes = []
-    if status.staged_files > 0:
-        changes.append(f"{status.staged_files} staged")
-    if status.unstaged_files > 0:
-        changes.append(f"{status.unstaged_files} unstaged")
-    if status.untracked_files > 0:
-        if status.untracked_actual_count > status.untracked_files:
-            changes.append(f"{status.untracked_files} untracked ({status.untracked_actual_count} files)")
+    if status.changes.staged > 0:
+        changes.append(f"{status.changes.staged} staged")
+    if status.changes.unstaged > 0:
+        changes.append(f"{status.changes.unstaged} unstaged")
+    if status.changes.untracked_entries > 0:
+        if status.changes.untracked_files > status.changes.untracked_entries:
+            changes.append(f"{status.changes.untracked_entries} untracked ({status.changes.untracked_files} files)")
         else:
-            changes.append(f"{status.untracked_files} untracked")
-    if status.ahead > 0:
-        changes.append(f"{status.ahead} commits ahead")
-    if status.behind > 0:
-        changes.append(f"{status.behind} commits behind")
+            changes.append(f"{status.changes.untracked_entries} untracked")
+    if status.branch.ahead > 0:
+        changes.append(f"{status.branch.ahead} commits ahead")
+    if status.branch.behind > 0:
+        changes.append(f"{status.branch.behind} commits behind")
     
     if changes:
         print(f"   Changes: {', '.join(changes)}")
